@@ -4,17 +4,19 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -24,7 +26,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,17 +35,22 @@ import java.util.Map;
 
 /**
  * 命令工具箱: one-tap export of useful Android diagnostic dumps.
- * Two switchable visual themes: Google Material 3 and Xiaomi Miuix.
+ * v1.3: command output is streamed through the app into MediaStore
+ * (Download/CmdToolbox), so the app can verify and share its own files.
+ * (v1.0-1.2 wrote via a root shell redirect; scoped storage then hid the
+ * files from the app process, so exports looked like they did nothing.)
  */
 public class MainActivity extends Activity {
 
     static final String OUT_DIR = "/sdcard/Download/CmdToolbox";
+    static final String REL_PATH = "Download/CmdToolbox";
 
     static class Cmd {
         String group, name, desc, shell, outFile;
         boolean root, needsPkg;
         Button shareBtn;
-        String lastPath;
+        Uri lastUri;
+        String lastName;
 
         Cmd(String group, String name, String desc, String shell, String outFile,
             boolean root, boolean needsPkg) {
@@ -186,7 +194,6 @@ public class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(pal.bg);
 
-        // ---- fixed header (does not scroll) ----
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
         header.setPadding(dp(16), dp(14), dp(16), dp(10));
@@ -205,7 +212,6 @@ public class MainActivity extends Activity {
         statusView.setPadding(0, dp(6), 0, dp(10));
         header.addView(statusView);
 
-        // theme switch row
         LinearLayout themeRow = new LinearLayout(this);
         themeRow.setOrientation(LinearLayout.HORIZONTAL);
         TextView themeLabel = new TextView(this);
@@ -243,7 +249,6 @@ public class MainActivity extends Activity {
 
         page.addView(header);
 
-        // ---- scrolling grouped cards ----
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(12), dp(2), dp(12), dp(12));
@@ -303,9 +308,8 @@ public class MainActivity extends Activity {
             if (i > 0) {
                 View div = new View(this);
                 div.setBackgroundColor(pal.divider);
-                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, 1);
-                card.addView(div, dlp);
+                card.addView(div, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 1));
             }
             card.addView(buildRow(items.get(i)));
         }
@@ -389,7 +393,7 @@ public class MainActivity extends Activity {
     private void checkRoot() {
         new Thread(new Runnable() {
             @Override public void run() {
-                final boolean ok = exec(new String[]{"su", "-c", "id"}, null) == 0;
+                final boolean ok = execCode(new String[]{"su", "-c", "id"}) == 0;
                 main.post(new Runnable() {
                     @Override public void run() {
                         statusView.setText("Root 状态：" + (ok ? "已获取，可以导出" : "未获取，导出会失败（请在 KernelSU 里给本应用授权）"));
@@ -399,24 +403,108 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private int exec(String[] argv, StringBuilder out) {
+    /** Run argv, discard output, return exit code (-1 on error). */
+    private int execCode(String[] argv) {
         try {
             Process p = new ProcessBuilder(argv).redirectErrorStream(true).start();
-            java.io.InputStream in = p.getInputStream();
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                if (out != null) out.append(new String(buf, 0, n, "UTF-8"));
-            }
+            InputStream in = p.getInputStream();
+            byte[] buf = new byte[4096];
+            while (in.read(buf) != -1) { /* drain */ }
             return p.waitFor();
         } catch (Exception e) {
             return -1;
         }
     }
 
-    private void markShared(final Cmd c, final String path) {
-        c.lastPath = path;
-        if (c.shareBtn != null) {
+    static class Result {
+        boolean ok;
+        long bytes;
+        Uri uri;
+        String displayName;
+        int exitCode;
+        String error;
+    }
+
+    /**
+     * Run the command and stream its stdout into a MediaStore Downloads
+     * entry owned by this app, so the result is visible and shareable.
+     */
+    private Result doExport(Cmd c, String pkg) {
+        Result r = new Result();
+        String shell = c.shell;
+        String outName = c.outFile;
+        if (pkg != null) {
+            shell = shell.replace("{pkg}", pkg);
+            outName = "package-" + pkg + ".txt";
+        }
+        r.displayName = outName;
+        String[] argv = c.root
+                ? new String[]{"su", "-c", shell}
+                : new String[]{"sh", "-c", shell};
+        ContentResolver cr = getContentResolver();
+        Uri uri = null;
+        try {
+            // remove our own previous export of the same name
+            try {
+                cr.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        MediaStore.Downloads.RELATIVE_PATH + "=? AND "
+                                + MediaStore.Downloads.DISPLAY_NAME + "=?",
+                        new String[]{REL_PATH + "/", outName});
+            } catch (Exception ignored) { }
+
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Downloads.DISPLAY_NAME, outName);
+            cv.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+            cv.put(MediaStore.Downloads.RELATIVE_PATH, REL_PATH);
+            cv.put(MediaStore.Downloads.IS_PENDING, 1);
+            uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) { r.error = "MediaStore insert 返回空"; return r; }
+            r.uri = uri;
+
+            Process p = new ProcessBuilder(argv).redirectErrorStream(false).start();
+            // drain stderr so a chatty command cannot block on a full pipe
+            final InputStream err = p.getErrorStream();
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        byte[] b = new byte[4096];
+                        while (err.read(b) != -1) { /* discard */ }
+                    } catch (Exception ignored) { }
+                }
+            }).start();
+            OutputStream os = cr.openOutputStream(uri);
+            InputStream in = p.getInputStream();
+            byte[] buf = new byte[16384];
+            long total = 0;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                os.write(buf, 0, n);
+                total += n;
+            }
+            os.flush();
+            os.close();
+            r.exitCode = p.waitFor();
+            r.bytes = total;
+
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Downloads.IS_PENDING, 0);
+            cr.update(uri, done, null, null);
+            r.ok = r.exitCode == 0 && total > 0;
+            if (!r.ok && r.exitCode == 0 && total == 0) r.error = "命令无输出";
+            if (r.exitCode != 0) r.error = "退出码 " + r.exitCode;
+        } catch (Exception e) {
+            r.error = e.getClass().getSimpleName() + ": " + e.getMessage();
+            if (uri != null) {
+                try { cr.delete(uri, null, null); } catch (Exception ignored) { }
+            }
+        }
+        return r;
+    }
+
+    private void markShared(final Cmd c, final Result r) {
+        c.lastUri = r.uri;
+        c.lastName = r.displayName;
+        if (c.shareBtn != null && r.uri != null) {
             c.shareBtn.setEnabled(true);
             c.shareBtn.setAlpha(1f);
         }
@@ -428,31 +516,16 @@ public class MainActivity extends Activity {
         statusView.setText("正在导出：" + c.name + " …");
         new Thread(new Runnable() {
             @Override public void run() {
-                String shell = c.shell;
-                String outName = c.outFile;
-                if (pkg != null) {
-                    shell = shell.replace("{pkg}", pkg);
-                    outName = "package-" + pkg + ".txt";
-                }
-                final String outPath = OUT_DIR + "/" + outName;
-                String full = "mkdir -p " + OUT_DIR + " && " + shell + " > " + outPath;
-                String[] argv = c.root
-                        ? new String[]{"su", "-c", full}
-                        : new String[]{"sh", "-c", full};
-                int code = exec(argv, null);
-                final File f = new File(outPath);
-                final boolean ok = code == 0 && f.exists() && f.length() > 0;
-                final String doneName = c.name;
+                final Result r = doExport(c, pkg);
                 main.post(new Runnable() {
                     @Override public void run() {
                         busy = false;
-                        if (ok) {
-                            markShared(c, outPath);
-                            statusView.setText("已导出：" + doneName + " → " + outPath
-                                    + "（" + f.length() / 1024 + " KB）");
-                            scanFile(outPath);
+                        if (r.ok) {
+                            markShared(c, r);
+                            statusView.setText("已导出：" + c.name + " → Download/CmdToolbox/"
+                                    + r.displayName + "（" + r.bytes / 1024 + " KB）");
                         } else {
-                            statusView.setText("导出失败：" + doneName + "（检查 Root 授权）");
+                            statusView.setText("导出失败：" + c.name + "（" + r.error + "）");
                         }
                     }
                 });
@@ -472,19 +545,12 @@ public class MainActivity extends Activity {
                     main.post(new Runnable() {
                         @Override public void run() { statusView.setText("一键导出中：" + c.name + " …"); }
                     });
-                    String full = "mkdir -p " + OUT_DIR + " && " + c.shell + " > " + OUT_DIR + "/" + c.outFile;
-                    String[] argv = c.root
-                            ? new String[]{"su", "-c", full}
-                            : new String[]{"sh", "-c", full};
-                    int code = exec(argv, null);
-                    final String p = OUT_DIR + "/" + c.outFile;
-                    File f = new File(p);
-                    if (code == 0 && f.exists() && f.length() > 0) {
+                    final Result r = doExport(c, null);
+                    if (r.ok) {
                         done++;
                         main.post(new Runnable() {
-                            @Override public void run() { markShared(c, p); }
+                            @Override public void run() { markShared(c, r); }
                         });
-                        scanFile(p);
                     }
                 }
                 final int d = done, t = total;
@@ -498,29 +564,13 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void scanFile(String path) {
-        MediaScannerConnection.scanFile(this, new String[]{path}, new String[]{"text/plain"}, null);
-    }
-
     private void shareCmd(final Cmd c) {
-        if (c.lastPath == null) return;
-        final File f = new File(c.lastPath);
-        MediaScannerConnection.scanFile(this, new String[]{c.lastPath}, new String[]{"text/plain"},
-                new MediaScannerConnection.OnScanCompletedListener() {
-                    @Override public void onScanCompleted(String path, final Uri uri) {
-                        main.post(new Runnable() {
-                            @Override public void run() {
-                                Intent it = new Intent(Intent.ACTION_SEND);
-                                it.setType("text/plain");
-                                if (uri != null) {
-                                    it.putExtra(Intent.EXTRA_STREAM, uri);
-                                    it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                                }
-                                startActivity(Intent.createChooser(it, "分享 " + f.getName()));
-                            }
-                        });
-                    }
-                });
+        if (c.lastUri == null) return;
+        Intent it = new Intent(Intent.ACTION_SEND);
+        it.setType("text/plain");
+        it.putExtra(Intent.EXTRA_STREAM, c.lastUri);
+        it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(Intent.createChooser(it, "分享 " + (c.lastName == null ? "导出文件" : c.lastName)));
     }
 
     private int dp(int v) {
