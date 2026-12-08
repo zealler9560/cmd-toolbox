@@ -148,8 +148,8 @@ public class MainActivity extends Activity {
 
         g = "应用盘点";
         cmds.add(new Cmd(g, "第三方应用列表",
-                "只列自己装的应用包名",
-                "pm list packages -3", "pm-list.txt", false, false));
+                "只列自己装的应用包名（带 uid，可对照流量记录认应用）",
+                "pm list packages -3 -U", "pm-list.txt", false, false));
         cmds.add(new Cmd(g, "单个应用详情",
                 "版本、权限、首次安装和最后更新时间（运行时填包名）",
                 "dumpsys package {pkg}", "package.txt", true, true));
