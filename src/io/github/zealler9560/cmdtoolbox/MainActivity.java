@@ -6,6 +6,10 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Bundle;
@@ -22,12 +26,13 @@ import android.widget.Toast;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 命令工具箱: one-tap export of useful Android diagnostic dumps.
- * Each command writes a .txt into /sdcard/Download/CmdToolbox/ which the
- * user can then send to Muse for parsing.
+ * Two switchable visual themes: Google Material 3 and Xiaomi Miuix.
  */
 public class MainActivity extends Activity {
 
@@ -51,10 +56,74 @@ public class MainActivity extends Activity {
         }
     }
 
+    static class Palette {
+        int bg, card, title, sub, accent, onAccent, tonalBg, tonalText, divider;
+        int cardRadius, btnRadius;
+    }
+
+    private Palette pal;
+    private boolean miuix;
     private final List<Cmd> cmds = new ArrayList<Cmd>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView statusView;
     private volatile boolean busy = false;
+
+    private Palette material3() {
+        Palette p = new Palette();
+        p.bg = Color.parseColor("#FEF7FF");
+        p.card = Color.parseColor("#F7F2FA");
+        p.title = Color.parseColor("#1D1B20");
+        p.sub = Color.parseColor("#49454F");
+        p.accent = Color.parseColor("#6750A4");
+        p.onAccent = Color.WHITE;
+        p.tonalBg = Color.parseColor("#E8DEF8");
+        p.tonalText = Color.parseColor("#1D192B");
+        p.divider = Color.parseColor("#CAC4D0");
+        p.cardRadius = 24;
+        p.btnRadius = 20;
+        return p;
+    }
+
+    private Palette miuixPal() {
+        Palette p = new Palette();
+        p.bg = Color.parseColor("#F2F2F2");
+        p.card = Color.WHITE;
+        p.title = Color.parseColor("#1A1A1A");
+        p.sub = Color.parseColor("#8A8A8A");
+        p.accent = Color.parseColor("#3482FF");
+        p.onAccent = Color.WHITE;
+        p.tonalBg = Color.parseColor("#F0F0F0");
+        p.tonalText = Color.parseColor("#1A1A1A");
+        p.divider = Color.parseColor("#E6E6E6");
+        p.cardRadius = 16;
+        p.btnRadius = 10;
+        return p;
+    }
+
+    private GradientDrawable roundRect(int color, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.RECTANGLE);
+        d.setColor(color);
+        d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private Button makeBtn(String text, boolean primary) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(14);
+        b.setAllCaps(false);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        if (primary) {
+            b.setBackground(roundRect(pal.accent, pal.btnRadius));
+            b.setTextColor(pal.onAccent);
+        } else {
+            b.setBackground(roundRect(pal.tonalBg, pal.btnRadius));
+            b.setTextColor(pal.tonalText);
+        }
+        return b;
+    }
 
     private void addCmds() {
         String g = "行为审计（查手机被用过什么）";
@@ -105,87 +174,174 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        SharedPreferences sp = getSharedPreferences("settings", MODE_PRIVATE);
+        miuix = "miuix".equals(sp.getString("theme", "miuix"));
+        pal = miuix ? miuixPal() : material3();
         addCmds();
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        root.setPadding(pad, pad, pad, pad);
+        getWindow().setStatusBarColor(pal.bg);
+        getWindow().getDecorView().setBackgroundColor(pal.bg);
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(pal.bg);
+
+        // ---- fixed header (does not scroll) ----
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setPadding(dp(16), dp(14), dp(16), dp(10));
 
         TextView title = new TextView(this);
         title.setText("命令工具箱");
         title.setTextSize(22);
-        root.addView(title);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(pal.title);
+        header.addView(title);
 
         statusView = new TextView(this);
         statusView.setText("Root 状态：检测中…");
-        statusView.setTextSize(14);
-        statusView.setPadding(0, dp(8), 0, dp(4));
-        root.addView(statusView);
+        statusView.setTextSize(13);
+        statusView.setTextColor(pal.sub);
+        statusView.setPadding(0, dp(6), 0, dp(10));
+        header.addView(statusView);
 
-        Button allBtn = new Button(this);
-        allBtn.setText("一键全部导出（不含单个应用详情）");
+        // theme switch row
+        LinearLayout themeRow = new LinearLayout(this);
+        themeRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView themeLabel = new TextView(this);
+        themeLabel.setText("主题：");
+        themeLabel.setTextSize(14);
+        themeLabel.setTextColor(pal.title);
+        themeRow.addView(themeLabel, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button m3Btn = makeBtn("谷歌 Material 3", !miuix);
+        m3Btn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { switchTheme(false); }
+        });
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(38), 1);
+        lp1.setMargins(dp(6), 0, 0, 0);
+        themeRow.addView(m3Btn, lp1);
+
+        Button miBtn = makeBtn("小米 Miuix", miuix);
+        miBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { switchTheme(true); }
+        });
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(38), 1);
+        lp2.setMargins(dp(8), 0, 0, 0);
+        themeRow.addView(miBtn, lp2);
+        header.addView(themeRow);
+
+        Button allBtn = makeBtn("一键全部导出（不含单个应用详情）", true);
         allBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { exportAll(); }
         });
-        root.addView(allBtn);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+        alp.setMargins(0, dp(10), 0, 0);
+        header.addView(allBtn, alp);
 
-        String lastGroup = null;
-        for (final Cmd c : cmds) {
-            if (!c.group.equals(lastGroup)) {
-                lastGroup = c.group;
-                TextView h = new TextView(this);
-                h.setText(c.group);
-                h.setTextSize(17);
-                h.setPadding(0, dp(16), 0, dp(4));
-                root.addView(h);
-            }
-            root.addView(buildRow(c));
+        page.addView(header);
+
+        // ---- scrolling grouped cards ----
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(12), dp(2), dp(12), dp(12));
+
+        Map<String, List<Cmd>> groups = new LinkedHashMap<String, List<Cmd>>();
+        for (Cmd c : cmds) {
+            List<Cmd> l = groups.get(c.group);
+            if (l == null) { l = new ArrayList<Cmd>(); groups.put(c.group, l); }
+            l.add(c);
+        }
+        for (Map.Entry<String, List<Cmd>> e : groups.entrySet()) {
+            list.addView(buildCard(e.getKey(), e.getValue()));
         }
 
         TextView foot = new TextView(this);
         foot.setText("导出文件在 Download/CmdToolbox/ 里，发给 Muse 即可解析。首次运行会弹 Root 授权，请给本应用授权。");
         foot.setTextSize(12);
-        foot.setPadding(0, dp(16), 0, 0);
-        root.addView(foot);
+        foot.setTextColor(pal.sub);
+        foot.setPadding(dp(4), dp(4), dp(4), dp(8));
+        list.addView(foot);
 
         ScrollView sv = new ScrollView(this);
-        sv.addView(root);
-        setContentView(sv);
+        sv.addView(list);
+        page.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
+        setContentView(page);
         checkRoot();
+    }
+
+    private void switchTheme(boolean toMiuix) {
+        if (toMiuix == miuix) return;
+        SharedPreferences sp = getSharedPreferences("settings", MODE_PRIVATE);
+        sp.edit().putString("theme", toMiuix ? "miuix" : "m3").apply();
+        recreate();
+    }
+
+    private View buildCard(String group, List<Cmd> items) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundRect(pal.card, pal.cardRadius));
+        card.setPadding(dp(14), dp(12), dp(14), dp(6));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMargins(0, 0, 0, dp(12));
+        card.setLayoutParams(clp);
+
+        TextView h = new TextView(this);
+        h.setText(group);
+        h.setTextSize(15);
+        h.setTypeface(Typeface.DEFAULT_BOLD);
+        h.setTextColor(pal.title);
+        h.setPadding(0, 0, 0, dp(2));
+        card.addView(h);
+
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) {
+                View div = new View(this);
+                div.setBackgroundColor(pal.divider);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 1);
+                card.addView(div, dlp);
+            }
+            card.addView(buildRow(items.get(i)));
+        }
+        return card;
     }
 
     private View buildRow(final Cmd c) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(0, dp(8), 0, dp(8));
+        box.setPadding(0, dp(10), 0, dp(10));
 
         TextView name = new TextView(this);
         name.setText(c.name + (c.root ? "（需 Root）" : ""));
         name.setTextSize(16);
+        name.setTextColor(pal.title);
         box.addView(name);
 
         TextView desc = new TextView(this);
         desc.setText(c.desc);
         desc.setTextSize(13);
+        desc.setTextColor(pal.sub);
+        desc.setPadding(0, dp(2), 0, dp(8));
         box.addView(desc);
 
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button run = new Button(this);
-        run.setText("导出");
+        Button run = makeBtn("导出", true);
         run.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (c.needsPkg) askPkgAndRun(c); else runCmd(c, null);
             }
         });
-        btns.addView(run, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        btns.addView(run, new LinearLayout.LayoutParams(0, dp(40), 1));
 
-        Button copy = new Button(this);
-        copy.setText("复制命令");
+        Button copy = makeBtn("复制命令", false);
         copy.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 String text = (c.root ? "su -c \"" : "") + c.shell
@@ -195,17 +351,19 @@ public class MainActivity extends Activity {
                 Toast.makeText(MainActivity.this, "命令已复制", Toast.LENGTH_SHORT).show();
             }
         });
-        btns.addView(copy, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(40), 1);
+        clp.setMargins(dp(8), 0, 0, 0);
+        btns.addView(copy, clp);
 
-        c.shareBtn = new Button(this);
-        c.shareBtn.setText("分享文件");
+        c.shareBtn = makeBtn("分享文件", false);
         c.shareBtn.setEnabled(false);
+        c.shareBtn.setAlpha(0.45f);
         c.shareBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { shareCmd(c); }
         });
-        btns.addView(c.shareBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(40), 1);
+        slp.setMargins(dp(8), 0, 0, 0);
+        btns.addView(c.shareBtn, slp);
 
         box.addView(btns);
         return box;
@@ -241,7 +399,6 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    /** Run a command; out receives stdout (may be null). Returns exit code or -1. */
     private int exec(String[] argv, StringBuilder out) {
         try {
             Process p = new ProcessBuilder(argv).redirectErrorStream(true).start();
@@ -254,6 +411,14 @@ public class MainActivity extends Activity {
             return p.waitFor();
         } catch (Exception e) {
             return -1;
+        }
+    }
+
+    private void markShared(final Cmd c, final String path) {
+        c.lastPath = path;
+        if (c.shareBtn != null) {
+            c.shareBtn.setEnabled(true);
+            c.shareBtn.setAlpha(1f);
         }
     }
 
@@ -278,16 +443,14 @@ public class MainActivity extends Activity {
                 final File f = new File(outPath);
                 final boolean ok = code == 0 && f.exists() && f.length() > 0;
                 final String doneName = c.name;
-                final String donePath = outPath;
                 main.post(new Runnable() {
                     @Override public void run() {
                         busy = false;
                         if (ok) {
-                            c.lastPath = donePath;
-                            c.shareBtn.setEnabled(true);
-                            statusView.setText("已导出：" + doneName + " → " + donePath
+                            markShared(c, outPath);
+                            statusView.setText("已导出：" + doneName + " → " + outPath
                                     + "（" + f.length() / 1024 + " KB）");
-                            scanFile(donePath);
+                            scanFile(outPath);
                         } else {
                             statusView.setText("导出失败：" + doneName + "（检查 Root 授权）");
                         }
@@ -303,30 +466,25 @@ public class MainActivity extends Activity {
         new Thread(new Runnable() {
             @Override public void run() {
                 int done = 0, total = 0;
-                for (Cmd c : cmds) {
+                for (final Cmd c : cmds) {
                     if (c.needsPkg) continue;
                     total++;
-                    final String nm = c.name;
                     main.post(new Runnable() {
-                        @Override public void run() { statusView.setText("一键导出中：" + nm + " …"); }
+                        @Override public void run() { statusView.setText("一键导出中：" + c.name + " …"); }
                     });
                     String full = "mkdir -p " + OUT_DIR + " && " + c.shell + " > " + OUT_DIR + "/" + c.outFile;
                     String[] argv = c.root
                             ? new String[]{"su", "-c", full}
                             : new String[]{"sh", "-c", full};
                     int code = exec(argv, null);
-                    File f = new File(OUT_DIR + "/" + c.outFile);
+                    final String p = OUT_DIR + "/" + c.outFile;
+                    File f = new File(p);
                     if (code == 0 && f.exists() && f.length() > 0) {
                         done++;
-                        final Cmd cc = c;
-                        final String p = OUT_DIR + "/" + c.outFile;
                         main.post(new Runnable() {
-                            @Override public void run() {
-                                cc.lastPath = p;
-                                cc.shareBtn.setEnabled(true);
-                            }
+                            @Override public void run() { markShared(c, p); }
                         });
-                        scanFile(OUT_DIR + "/" + c.outFile);
+                        scanFile(p);
                     }
                 }
                 final int d = done, t = total;
